@@ -1,0 +1,68 @@
+# Policy Seed パイプライン — ローカル開発用のDBコンテナ定義
+# `docker compose up -d` でこのファイルどおりに Postgres(+pgvector) が起動する。
+services:
+  db:
+    # 素のpostgresではなくpgvector同梱イメージ。ベクトル型と索引(ANN検索)を使うため。
+    image: pgvector/pgvector:pg16
+    container_name: policy-seed-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: policy
+      POSTGRES_PASSWORD: policy
+      POSTGRES_DB: policyseed
+    ports:
+      # ホスト側5432 ↔ コンテナ側5432。ホストのpython(src/db.py)からlocalhost:5432で繋ぐ。
+      - "5432:5432"
+    volumes:
+      # 名前付きボリュームにデータを永続化。これが無いとコンテナ削除でデータ全消失。
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # DBが「受付可能」になったかを判定。後段(API/Airflow)がdepends_onで待てるようにする。
+      test: ["CMD-SHELL", "pg_isready -U policy -d policyseed"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # 段5: スケジューラ(Airflow)。1〜3段の冪等パイプラインを定期実行する。
+  # 公式イメージを使うので、壊れやすいローカルpipには一切触れない(再現性が高い)。
+  airflow:
+    # Airflow 3.2系。SQLAlchemy 2.0系を同梱しており、段のコード(SQLAlchemy 2.0)と揃う。
+    image: apache/airflow:3.2.2-python3.12
+    container_name: policy-seed-airflow
+    restart: unless-stopped
+    depends_on:
+      db:
+        # dbが healthy になってからAirflowを起動する(接続の競合を避ける)。
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"   # サンプルDAGを出さない
+      # 段の関数(ingest等)を import できるよう、src をPythonパスに通す。
+      PYTHONPATH: /opt/project/src
+      # パイプライン用DBへの接続。コンテナ間通信なので host は localhost ではなく
+      # サービス名 "db"。値は src/db.py が POLICY_DB_* から読む。
+      POLICY_DB_HOST: db
+      POLICY_DB_PORT: "5432"
+      POLICY_DB_USER: policy
+      POLICY_DB_PASSWORD: policy
+      POLICY_DB_NAME: policyseed
+      # OpenAIキーは docker-compose を起動したシェルの環境変数から渡す。
+      # コードにもこのymlにも値は書かない(キーは利用者が export で設定)。
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # 段の関数が必要とする追加ライブラリを、コンテナ起動時に入れる(公式の開発用機構)。
+      # sqlalchemy はイメージ同梱を再利用するので入れない(衝突回避)。
+      _PIP_ADDITIONAL_REQUIREMENTS: "pandas psycopg[binary] pgvector openai"
+    volumes:
+      - airflow_home:/opt/airflow          # メタデータDB(SQLite)・ログ・設定を永続化
+      - ./dags:/opt/airflow/dags           # DAG定義
+      - ./src:/opt/project/src             # 段の関数(取込/整形/埋め込み)
+      - ./sql:/opt/project/sql             # DDL(各段が起動時に冪等適用)
+      - ./data:/opt/project/data           # 取込元CSV
+    ports:
+      # AirflowのWeb UI。ホストのブラウザから http://localhost:8080 で開く。
+      - "8080:8080"
+    # standalone: スケジューラ+APIサーバ+UIをまとめて起動する開発用モード(SQLiteメタデータ)。
+    command: standalone
+
+volumes:
+  pgdata:
+  airflow_home:

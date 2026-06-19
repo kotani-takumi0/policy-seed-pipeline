@@ -1,0 +1,13 @@
+# DB接続・データ操作
+psycopg[binary]        # PostgreSQLドライバ(v3)。[binary]でビルド不要のバイナリ版
+sqlalchemy             # 接続/クエリの薄い抽象化。raw/staging層のupsertで使う
+pandas                 # CSVの読み込み・整形
+requests               # レビューシートCSVの取得(HTTP)
+
+# 埋め込み・ベクトル
+openai                 # OpenAI Embeddings(text-embedding-3-small, 1536次元)。キーはOPENAI_API_KEY
+pgvector               # Python側でpgvectorのvector型を扱うアダプタ
+
+# 検索API
+fastapi                # 検索エンドポイント
+uvicorn                # FastAPIを動かすASGIサーバ
